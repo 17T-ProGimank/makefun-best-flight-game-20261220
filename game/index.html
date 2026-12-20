@@ -1,19 +1,64 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TIDELINE POST — island mail flight game</title>
+<title>Tideline Post — Golden-Hour Island Mail</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d5f7a; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden;
-    clip-path: inset(50%); white-space: nowrap; }
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 18px;
+    background:
+      radial-gradient(1100px 520px at 50% 8%, rgba(255, 176, 72, 0.34), transparent 62%),
+      linear-gradient(180deg, #2b1830 0%, #4a2130 46%, #1c1424 100%);
+    color: #f7e8c8;
+    font-family: Georgia, "Times New Roman", serif;
+  }
+  canvas#game {
+    display: block;
+    width: min(1280px, 100%);
+    height: auto;
+    aspect-ratio: 1280 / 800;
+    border: 3px solid rgba(255, 205, 120, 0.75);
+    border-radius: 10px;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55), 0 0 0 6px rgba(60, 32, 24, 0.55);
+    background: #f3d9a4;
+    touch-action: none;
+  }
+  #status {
+    margin: 0;
+    min-height: 1.2em;
+    font-size: 15px;
+    letter-spacing: 0.02em;
+    color: #ffe9bb;
+    text-align: center;
+  }
+  footer {
+    max-width: 1280px;
+    font-size: 13px;
+    line-height: 1.45;
+    text-align: center;
+    color: rgba(255, 233, 187, 0.78);
+  }
+  footer b { color: #ffd98a; font-weight: 600; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Tideline Post: fly mail, cargo, fire and rescue sorties over a 20-island archipelago, thread 84 rings, and trap aboard a carrier"></canvas>
-<p id="status" role="status" aria-live="polite"></p>
+<canvas id="game" width="1280" height="800" aria-label="Tideline Post flight game canvas"></canvas>
+<p id="status" aria-live="polite">Tideline Post — choose a sortie on the mission board.</p>
+<footer>
+  <b>Enter</b> fly · <b>W/S</b> climb/descend · <b>A/D</b> bank · <b>Shift/Ctrl</b> throttle ·
+  <b>Space</b> drop · <b>G</b> gear · <b>C</b> camera · <b>H</b> help · <b>P</b> pause · <b>M</b> mute ·
+  drag to steer, wheel for throttle
+</footer>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
