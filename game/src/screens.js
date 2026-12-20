@@ -1,207 +1,549 @@
-// Menu, mission select, debrief, help and pause screens. The mission board
-// quantifies the whole game up front: islands, rings, sorties, medals.
-import { PALETTE, label, panel, formatClock, clamp } from "./config.js";
-import { SORTIES, MEDAL_COLOURS } from "./missions.js";
-import { drawChartMapLarge } from "./minimap.js";
-import { routeById } from "./routes-rings.js";
-import { CONTROL_LINES } from "./input.js";
+// Tideline Post — mission board, debrief, and help screens.
+// Golden-hour paper / post-office aesthetic on Canvas 2D. Logical 1280x800.
 
-export function drawMissionSelect(ctx, W, H, selectedIndex, medals, time) {
-  drawBackdrop(ctx, W, H, time);
-  label(ctx, "✉  TIDELINE POST", W / 2, 52, 54, "#ffffff", "center", 900);
-  label(ctx, "20 islands · 84 rings · 7 sorties + free flight · 4 airfields + carrier deck",
-    W / 2, 94, 22, PALETTE.gold, "center", 900);
-  label(ctx, "Chase + cockpit gauges · cargo & fire drops · storm rescue · night mail · stall / fuel / hull / wind",
-    W / 2, 122, 17, PALETTE.cream, "center", 700);
+import { SORTIES, ISLANDS, PALETTE, fmtInt } from './config.js';
+import { drawChart } from './render-world.js';
 
-  const mapSize = Math.min(H - 205, W * 0.40);
-  drawChartMapLarge(ctx, 34, 148, mapSize,
-    SORTIES[selectedIndex].routeId ? routeById(SORTIES[selectedIndex].routeId).rings : null);
-  label(ctx, "Gold dashes = selected route · ✈ airfield · CV carrier",
-    34 + mapSize / 2, 160 + mapSize, 14, PALETTE.cream, "center", 700);
+const INK = (PALETTE && PALETTE.ink) || '#33241c';
+const PAPER = (PALETTE && PALETTE.paper) || '#f6e3ba';
+const CREAM = (PALETTE && PALETTE.cream) || '#fff3d6';
+const GOLD = (PALETTE && PALETTE.gold) || '#e8a33d';
+const RED = (PALETTE && PALETTE.red) || '#b6402f';
+const TEAL = '#2e6f73';
+const FAINT = 'rgba(51,36,28,0.55)';
 
-  const listX = 58 + mapSize, listW = W - listX - 30;
-  const rowH = Math.min(66, (H - 230) / SORTIES.length);
-  SORTIES.forEach((sortie, i) => {
-    const y = 148 + i * (rowH + 7);
-    const selected = i === selectedIndex;
-    panel(ctx, listX, y, listW, rowH,
-      selected ? "rgba(84,56,8,0.92)" : "rgba(9,32,44,0.80)");
-    if (selected) {
-      ctx.strokeStyle = PALETTE.gold; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.roundRect(listX, y, listW, rowH, 12); ctx.stroke();
+function rr(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.arcTo(x + w, y, x + w, y + rad, rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad);
+  ctx.lineTo(x + rad, y + h);
+  ctx.arcTo(x, y + h, x, y + h - rad, rad);
+  ctx.lineTo(x, y + rad);
+  ctx.arcTo(x, y, x + rad, y, rad);
+  ctx.closePath();
+}
+
+function font(ctx, size, weight, family) {
+  ctx.font = `${weight || 400} ${size}px ${family || 'Georgia, "Times New Roman", serif'}`;
+}
+
+function text(ctx, str, x, y, size, color, align, weight) {
+  font(ctx, size, weight);
+  ctx.fillStyle = color || INK;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(String(str), x, y);
+}
+
+function truncate(ctx, str, maxW) {
+  let s = String(str);
+  if (ctx.measureText(s).width <= maxW) return s;
+  while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+  return s + '…';
+}
+
+function wrapLines(ctx, str, maxW, maxLines) {
+  const words = String(str || '').split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const trial = line ? line + ' ' + word : word;
+    if (ctx.measureText(trial).width > maxW && line) {
+      lines.push(line);
+      line = word;
+      if (lines.length === maxLines) break;
+    } else {
+      line = trial;
     }
-    label(ctx, sortie.name, listX + 18, y + rowH * 0.34, 21,
-      selected ? "#ffffff" : PALETTE.cream, "left", 900);
-    label(ctx, sortie.detail, listX + 18, y + rowH * 0.72, 15, PALETTE.muted, "left", 700);
+  }
+  if (lines.length < maxLines && line) lines.push(line);
+  if (lines.length === maxLines) {
+    lines[maxLines - 1] = truncate(ctx, lines[maxLines - 1], maxW);
+  }
+  return lines;
+}
+
+function fmtTime(sec) {
+  if (sec == null || !isFinite(sec) || sec <= 0) return '—';
+  const s = Math.round(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function paperBackground(ctx, W, H) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#f9e7bd');
+  g.addColorStop(0.55, PAPER);
+  g.addColorStop(1, '#eec98f');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // Low sun, upper right, behind everything.
+  const sun = ctx.createRadialGradient(W - 150, 96, 8, W - 150, 96, 240);
+  sun.addColorStop(0, 'rgba(255,190,84,0.85)');
+  sun.addColorStop(0.35, 'rgba(244,150,62,0.38)');
+  sun.addColorStop(1, 'rgba(244,150,62,0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(W - 420, 0, 420, 360);
+  ctx.beginPath();
+  ctx.arc(W - 150, 96, 44, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(249,178,74,0.9)';
+  ctx.fill();
+
+  // Faint chart grid.
+  ctx.strokeStyle = 'rgba(120,84,44,0.10)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 40; x < W; x += 80) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+  for (let y = 40; y < H; y += 80) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+  ctx.stroke();
+
+  // Double-rule post-office border.
+  ctx.strokeStyle = 'rgba(51,36,28,0.75)';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(14, 14, W - 28, H - 28);
+  ctx.strokeStyle = 'rgba(182,64,47,0.55)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(21, 21, W - 42, H - 42);
+}
+
+function panel(ctx, x, y, w, h, fill) {
+  rr(ctx, x, y, w, h, 12);
+  ctx.fillStyle = fill || 'rgba(255,243,214,0.82)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(51,36,28,0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function perforatedCircle(ctx, cx, cy, r, fill, stroke) {
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  // Perforation dots around the stamp edge.
+  ctx.fillStyle = PAPER;
+  const dots = Math.max(12, Math.round(r * 1.15));
+  for (let i = 0; i < dots; i++) {
+    const a = (i / dots) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function medalDisc(ctx, cx, cy, r, medal) {
+  const colors = { S: '#f2b63c', A: '#e8dcc0', B: '#d99a5b', C: '#b9c4c2' };
+  perforatedCircle(ctx, cx, cy, r, colors[medal] || '#e6d7b4', 'rgba(51,36,28,0.7)');
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 6, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(51,36,28,0.45)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  text(ctx, medal || '—', cx, cy + r * 0.38, Math.round(r * 1.05), INK, 'center', 700);
+}
+
+export function drawTitle(ctx, W, H, t, ui) {
+  ctx.save();
+  rr(ctx, W / 2 - 330, 30, 660, 92, 14);
+  ctx.fillStyle = 'rgba(255,243,214,0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(51,36,28,0.6)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  text(ctx, 'TIDELINE POST', W / 2, 76, 42, INK, 'center', 700);
+  text(ctx, 'Golden-Hour Island Mail', W / 2, 106, 19, RED, 'center', 400);
+  ctx.restore();
+}
+
+export function drawMissions(ctx, W, H, ui) {
+  const selected = Math.max(0, Math.min(SORTIES.length - 1, ui.selected || 0));
+  const postmarks = ui.postmarks || [];
+  const medals = ui.medals || {};
+  const bestScores = ui.bestScores || {};
+
+  paperBackground(ctx, W, H);
+
+  // Header.
+  text(ctx, 'TIDELINE POST', 40, 66, 44, INK, 'left', 700);
+  text(ctx, 'Golden-Hour Island Mail', 42, 96, 20, RED, 'left', 400);
+  text(
+    ctx,
+    `20 islands · 84 rings · 7 sorties + free flight · Postmarks ${postmarks.length}/20`,
+    W - 44, 96, 16, INK, 'right', 600
+  );
+  ctx.strokeStyle = 'rgba(51,36,28,0.6)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(40, 112);
+  ctx.lineTo(W - 40, 112);
+  ctx.stroke();
+
+  // Left: archipelago chart.
+  const chartX = 40, chartY = 128, chartW = 592, chartH = 548;
+  panel(ctx, chartX, chartY, chartW, chartH);
+  text(ctx, 'ARCHIPELAGO CHART', chartX + 22, chartY + 32, 17, INK, 'left', 700);
+  text(ctx, 'land at an island to collect its postmark', chartX + chartW - 22, chartY + 32, 14, FAINT, 'right');
+  const chartState = {
+    plane: { x: 1800, y: 6800, heading: 0.8 },
+    rings: [],
+    nextRing: 0,
+    postmarks,
+    seed: ui.seed == null ? 1 : ui.seed,
+    sortie: SORTIES[0],
+  };
+  drawChart(ctx, chartX + 18, chartY + 46, chartW - 36, chartH - 92, chartState, { labels: true });
+  text(ctx, 'Port Tideline · CSV Tideline carrier SE · thermals marked ~', chartX + 22, chartY + chartH - 16, 14, FAINT);
+
+  // Right: sortie rows.
+  const listX = 656, listY = 128, listW = W - listX - 40;
+  let y = listY;
+  SORTIES.forEach((sortie, i) => {
+    const isSel = i === selected;
+    const h = isSel ? 112 : 54;
+    rr(ctx, listX, y, listW, h, 10);
+    ctx.fillStyle = isSel ? 'rgba(255,214,130,0.95)' : 'rgba(255,243,214,0.78)';
+    ctx.fill();
+    ctx.strokeStyle = isSel ? GOLD : 'rgba(51,36,28,0.4)';
+    ctx.lineWidth = isSel ? 3 : 1.2;
+    ctx.stroke();
+    if (isSel) {
+      // Stamp-style dashed inner border.
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      rr(ctx, listX + 6, y + 6, listW - 12, h - 12, 7);
+      ctx.strokeStyle = 'rgba(182,64,47,0.75)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Sortie number in a stamp circle.
+    perforatedCircle(ctx, listX + 36, y + 30, 21, isSel ? '#fff0c4' : CREAM, 'rgba(51,36,28,0.6)');
+    text(ctx, String(sortie.num != null ? sortie.num : i + 1), listX + 36, y + 38, 20, INK, 'center', 700);
+
+    font(ctx, 21, 700);
+    const title = truncate(ctx, sortie.title || sortie.id, listW - 190);
+    text(ctx, title, listX + 70, y + 27, 21, INK, 'left', 700);
+
+    const best = bestScores[sortie.id];
+    const meta = [
+      String(sortie.kind || '').toUpperCase(),
+      `Par ${fmtTime(sortie.par)}`,
+      `${sortie.ringCount || 0} rings`,
+      best ? `Best ${fmtInt(best)}` : null,
+    ].filter(Boolean).join('  ·  ');
+    text(ctx, meta, listX + 70, y + 50, 14, isSel ? '#6b4423' : FAINT, 'left', isSel ? 600 : 400);
+
+    // Medal badge, or an empty stamp slot.
     const medal = medals[sortie.id];
     if (medal) {
-      ctx.fillStyle = MEDAL_COLOURS[medal];
-      ctx.beginPath(); ctx.arc(listX + listW - 36, y + rowH / 2, 21, 0, 7); ctx.fill();
-      label(ctx, medal, listX + listW - 36, y + rowH / 2, 22, "#10222e", "center", 900);
+      medalDisc(ctx, listX + listW - 40, y + 30, 21, medal);
     } else {
-      label(ctx, sortie.parSeconds ? `PAR ${formatClock(sortie.parSeconds)}` : "NO CLOCK",
-        listX + listW - 54, y + rowH / 2, 14, PALETTE.muted, "center", 800);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(listX + listW - 40, y + 30, 19, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(51,36,28,0.35)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
+      text(ctx, '·', listX + listW - 40, y + 36, 18, FAINT, 'center');
     }
+
+    if (isSel) {
+      font(ctx, 15, 400);
+      const lines = wrapLines(ctx, sortie.brief || '', listW - 110, 2);
+      lines.forEach((line, li) => {
+        text(ctx, line, listX + 70, y + 73 + li * 19, 15, '#4a3220');
+      });
+    }
+    y += h + 7;
   });
-  label(ctx, "↑ ↓ choose sortie · ENTER fly · C view · H help · M mute",
-    W / 2, H - 28, 19, "#ffffff", "center", 900);
+
+  // Footer controls.
+  text(
+    ctx,
+    '↑↓ choose sortie · Enter fly · W/S climb & descend · A/D bank · Shift/Ctrl throttle · Space drop · G gear · C camera · H help',
+    W / 2, H - 58, 15, INK, 'center', 600
+  );
+  text(
+    ctx,
+    'Thread the rings, ride the thermals, flare over the strip — the mail must get through before dark.',
+    W / 2, H - 32, 14, FAINT, 'center'
+  );
 }
 
-function drawBackdrop(ctx, W, H, time) {
-  const grad = ctx.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0, "#2e7fb8"); grad.addColorStop(0.52, "#79c4d8");
-  grad.addColorStop(0.72, "#f7c873"); grad.addColorStop(0.74, "#12809b");
-  grad.addColorStop(1, "#0d5f7a");
-  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = "rgba(255,243,176,0.95)";
-  ctx.beginPath(); ctx.arc(W * 0.86, H * 0.16, 46, 0, 7); ctx.fill();
-  ctx.fillStyle = "rgba(255,255,255,0.55)";
-  for (let i = 0; i < 7; i++) {
-    const x = ((i * 230 + time * 9) % (W + 260)) - 130;
-    const y = 60 + (i % 3) * 44;
-    ctx.beginPath(); ctx.ellipse(x, y, 54, 16, 0, 0, 7);
-    ctx.ellipse(x + 34, y + 5, 38, 12, 0, 0, 7); ctx.fill();
-  }
-  // Distant island silhouettes on the horizon.
-  ctx.fillStyle = "rgba(37,107,74,0.75)";
-  for (const [fx, fw, fh] of [[0.08, 0.20, 0.10], [0.38, 0.26, 0.14], [0.72, 0.22, 0.09]]) {
-    ctx.beginPath(); ctx.moveTo(W * fx, H * 0.74);
-    ctx.quadraticCurveTo(W * (fx + fw / 2), H * (0.74 - fh), W * (fx + fw), H * 0.74);
-    ctx.closePath(); ctx.fill();
-  }
-  ctx.strokeStyle = "rgba(234,255,247,0.7)"; ctx.lineWidth = 2.4; ctx.lineCap = "round";
-  for (let i = 0; i < 26; i++) {
-    const x = (i * 173 + Math.sin(time * 1.4 + i) * 18) % W;
-    const y = H * 0.79 + (i % 5) * H * 0.042;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 44, y); ctx.stroke();
-  }
+function resultOf(state) {
+  if (state && state.result) return state.result;
+  const sortie = (state && state.sortie) || {};
+  return {
+    sortieId: sortie.id,
+    title: sortie.title || 'Sortie',
+    score: (state && state.score) || 0,
+    breakdown: (state && state.breakdown) || {},
+    medal: 'C',
+    par: sortie.par,
+    time: (state && state.time) || 0,
+    ringsHit: (state && state.ringsHit) || 0,
+    bullseyes: (state && state.bullseyes) || 0,
+    postmarks: (state && state.postmarks) || [],
+    bestCombo: (state && state.bestCombo) || 0,
+    flareGrade: state && state.flare ? state.flare.grade : null,
+    recorder: (state && state.recorder) || [],
+  };
 }
 
-export function drawDebrief(ctx, W, H, result, time) {
-  drawBackdrop(ctx, W, H, time);
-  panel(ctx, W * 0.07, 34, W * 0.86, H - 92, "rgba(8,28,40,0.92)");
-  label(ctx, "SORTIE DEBRIEF", W / 2, 76, 42, "#ffffff", "center", 900);
-  label(ctx, result.sortie.name, W / 2, 112, 21, PALETTE.gold, "center", 800);
-  // Medal disc with ribbon.
-  const mx = W * 0.20, my = H * 0.34;
-  ctx.fillStyle = PALETTE.planeTrim;
-  ctx.beginPath(); ctx.moveTo(mx - 34, my - 118); ctx.lineTo(mx - 8, my - 30);
-  ctx.lineTo(mx + 8, my - 30); ctx.lineTo(mx + 34, my - 118); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = MEDAL_COLOURS[result.medal];
-  ctx.beginPath(); ctx.arc(mx, my, 74, 0, 7); ctx.fill();
-  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.stroke();
-  label(ctx, result.medal, mx, my - 8, 76, "#10222e", "center", 900);
-  label(ctx, "MEDAL", mx, my + 42, 17, "#10222e", "center", 900);
-  label(ctx, result.headline, mx, my + 112, 19, PALETTE.cream, "center", 800);
-  label(ctx, `TOTAL ${result.total.toLocaleString("en-US")}`, mx, my + 146, 30, PALETTE.gold, "center", 900);
+function drawRecorder(ctx, x, y, w, h, recorder) {
+  panel(ctx, x, y, w, h);
+  text(ctx, 'FLIGHT RECORDER', x + 20, y + 30, 16, INK, 'left', 700);
+  // Legend.
+  ctx.strokeStyle = RED;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(x + w - 230, y + 24); ctx.lineTo(x + w - 196, y + 24); ctx.stroke();
+  text(ctx, 'Altitude', x + w - 188, y + 29, 14, INK);
+  ctx.strokeStyle = TEAL;
+  ctx.beginPath(); ctx.moveTo(x + w - 104, y + 24); ctx.lineTo(x + w - 70, y + 24); ctx.stroke();
+  text(ctx, 'Speed', x + w - 62, y + 29, 14, INK);
 
-  drawStatsTable(ctx, W * 0.36, 148, W * 0.27, result);
-  drawRecorderGraph(ctx, W * 0.665, 148, W * 0.265, 238, result.trace);
-  drawScoreBreakdown(ctx, W * 0.665, 410, W * 0.265, result);
-  label(ctx, "Medals: S ≥ 9,500 · A ≥ 6,800 · B ≥ 4,200 · C delivered — bullseyes and hull kept raise the grade",
-    W / 2, H - 138, 17, PALETTE.muted, "center", 700);
-  label(ctx, "20 islands · 84 rings · 7 sorties · 4 airfields + carrier — the post always flies",
-    W / 2, H - 110, 17, PALETTE.gold, "center", 800);
-  label(ctx, "ENTER fly again · ESC mission board", W / 2, H - 78, 19, "#ffffff", "center", 900);
-}
+  const gx = x + 58, gy = y + 48, gw = w - 86, gh = h - 92;
+  ctx.strokeStyle = 'rgba(51,36,28,0.45)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(gx, gy, gw, gh);
+  ctx.strokeStyle = 'rgba(51,36,28,0.14)';
+  ctx.beginPath();
+  for (let i = 1; i < 4; i++) {
+    ctx.moveTo(gx, gy + (gh * i) / 4);
+    ctx.lineTo(gx + gw, gy + (gh * i) / 4);
+    ctx.moveTo(gx + (gw * i) / 4, gy);
+    ctx.lineTo(gx + (gw * i) / 4, gy + gh);
+  }
+  ctx.stroke();
 
-function drawStatsTable(ctx, x, y, w, result) {
-  panel(ctx, x, y, w, 392, "rgba(255,255,255,0.07)");
-  label(ctx, "FLIGHT LOG", x + w / 2, y + 28, 19, PALETTE.gold, "center", 900);
-  const rows = [
-    ["Time airborne", formatClock(result.elapsed)],
-    ["Par time", result.sortie.parSeconds ? formatClock(result.sortie.parSeconds) : "—"],
-    ["Rings threaded", String(result.ringsHit)],
-    ["Bullseyes", String(result.bullseyes)],
-    ["Drops on target", String(result.drops)],
-    ["Best combo", `×${result.bestCombo.toFixed(1)}`],
-    ["Fuel remaining", `${Math.round(result.fuel)}%`],
-    ["Hull remaining", `${Math.round(result.hull)}%`],
-    ["Landing", result.landingLabel],
-    ["Objectives", `${result.objectivesDone}/${result.objectivesTotal}`],
+  const pts = (recorder || []).filter((p) => p && isFinite(p.t));
+  if (pts.length < 2) {
+    text(ctx, 'No recorder trace for this flight.', gx + gw / 2, gy + gh / 2, 15, FAINT, 'center');
+    return;
+  }
+  const tMax = Math.max(...pts.map((p) => p.t), 1);
+  const series = [
+    { key: 'alt', color: RED },
+    { key: 'speed', color: TEAL },
   ];
-  rows.forEach(([name, value], i) => {
-    const ry = y + 66 + i * 33;
-    if (i % 2 === 0) { ctx.fillStyle = "rgba(255,255,255,0.05)"; ctx.fillRect(x + 10, ry - 15, w - 20, 30); }
-    label(ctx, name, x + 20, ry, 16.5, PALETTE.muted, "left", 700);
-    label(ctx, value, x + w - 20, ry, 17, "#ffffff", "right", 900);
-  });
-}
-
-function drawRecorderGraph(ctx, x, y, w, h, trace) {
-  panel(ctx, x, y, w, h, "rgba(255,255,255,0.07)");
-  label(ctx, "FLIGHT RECORDER", x + w / 2, y + 24, 18, PALETTE.gold, "center", 900);
-  label(ctx, "— altitude ft", x + 18, y + 48, 14, PALETTE.teal, "left", 800);
-  label(ctx, "— airspeed kt", x + w - 18, y + 48, 14, PALETTE.amber, "right", 800);
-  const gx = x + 22, gy = y + 66, gw = w - 44, gh = h - 96;
-  ctx.strokeStyle = "rgba(255,255,255,0.18)"; ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    ctx.beginPath(); ctx.moveTo(gx, gy + (gh / 4) * i);
-    ctx.lineTo(gx + gw, gy + (gh / 4) * i); ctx.stroke();
-  }
-  const series = (key, max, colour) => {
-    if (!trace.length) return;
-    ctx.strokeStyle = colour; ctx.lineWidth = 3; ctx.lineJoin = "round";
+  for (const s of series) {
+    const vals = pts.map((p) => p[s.key] || 0);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
+    const pad = (hi - lo) * 0.12;
+    lo -= pad; hi += pad;
     ctx.beginPath();
-    trace.forEach((point, i) => {
-      const px = gx + (i / Math.max(1, trace.length - 1)) * gw;
-      const py = gy + gh - clamp(point[key] / max, 0, 1) * gh;
+    pts.forEach((p, i) => {
+      const px = gx + (p.t / tMax) * gw;
+      const py = gy + gh - (((p[s.key] || 0) - lo) / (hi - lo)) * gh;
       if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
     });
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
     ctx.stroke();
-  };
-  series("altFt", 2600, PALETTE.teal);
-  series("speedKt", 230, PALETTE.amber);
-  label(ctx, "takeoff → touchdown", x + w / 2, y + h - 16, 13, PALETTE.muted, "center", 700);
+    if (s.key === 'alt') {
+      text(ctx, fmtInt(Math.round(hi)), gx - 8, gy + 14, 13, RED, 'right');
+      text(ctx, fmtInt(Math.round(lo)), gx - 8, gy + gh, 13, RED, 'right');
+    }
+  }
+  text(ctx, '0:00', gx, gy + gh + 22, 13, FAINT);
+  text(ctx, fmtTime(tMax), gx + gw, gy + gh + 22, 13, FAINT, 'right');
+  text(ctx, 'time', gx + gw / 2, gy + gh + 22, 13, FAINT, 'center');
 }
 
-function drawScoreBreakdown(ctx, x, y, w, result) {
-  panel(ctx, x, y, w, 130, "rgba(255,255,255,0.07)");
-  label(ctx, "SCORE BREAKDOWN", x + w / 2, y + 24, 17, PALETTE.gold, "center", 900);
-  const rows = [["Flying points", result.points], ["Time bonus", result.timeBonus],
-    ["Hull bonus", result.hullBonus]];
-  const max = Math.max(1, ...rows.map((r) => Math.abs(r[1])));
-  rows.forEach(([name, value], i) => {
-    const ry = y + 54 + i * 27;
-    label(ctx, name, x + 16, ry, 14.5, PALETTE.muted, "left", 700);
-    ctx.fillStyle = value < 0 ? PALETTE.red : PALETTE.teal;
-    ctx.beginPath();
-    ctx.roundRect(x + w * 0.44, ry - 7, Math.max(4, (Math.abs(value) / max) * w * 0.34), 14, 6);
-    ctx.fill();
-    label(ctx, value.toLocaleString("en-US"), x + w - 14, ry, 15, "#ffffff", "right", 900);
+function drawAlbum(ctx, x, y, w, h, collectedIds) {
+  panel(ctx, x, y, w, h);
+  const collected = new Set(collectedIds || []);
+  text(ctx, 'POSTMARK ALBUM', x + 20, y + 30, 16, INK, 'left', 700);
+  text(ctx, `${collected.size}/20 collected`, x + w - 20, y + 30, 15, RED, 'right', 700);
+
+  // One uniform 5x4 grid: every island gets the same cell, stamp circle
+  // centred on the same row baseline, name directly under it.
+  const cols = 5;
+  const rows = 4;
+  const gridX = x + 16;
+  const gridY = y + 44;
+  const cellW = (w - 32) / cols;
+  const cellH = (h - 52) / rows;
+  const stampR = 16;
+  ISLANDS.slice(0, 20).forEach((island, i) => {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const cx = Math.round(gridX + cellW * col + cellW / 2);
+    const cy = Math.round(gridY + cellH * row + stampR + 2);
+    const nameY = cy + stampR + 17;
+    const has = collected.has(island.id);
+    if (has) {
+      perforatedCircle(ctx, cx, cy, stampR, '#ffe2a0', 'rgba(182,64,47,0.8)');
+      text(ctx, '✉', cx, cy + 6, 16, RED, 'center', 700);
+    } else {
+      ctx.save();
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, stampR, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(51,36,28,0.32)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+    font(ctx, 13, has ? 600 : 400);
+    text(
+      ctx, truncate(ctx, island.name, cellW - 4), cx, nameY, 13,
+      has ? INK : 'rgba(51,36,28,0.38)', 'center', has ? 600 : 400
+    );
   });
 }
 
-export function drawHelpOverlay(ctx, W, H) {
-  ctx.fillStyle = "rgba(5,20,30,0.72)"; ctx.fillRect(0, 0, W, H);
-  const w = Math.min(680, W * 0.8), x = W / 2 - w / 2;
-  panel(ctx, x, 60, w, H - 120, "rgba(8,28,40,0.96)");
-  label(ctx, "HOW TO FLY THE POST", W / 2, 104, 32, "#ffffff", "center", 900);
-  label(ctx, "Bank to turn · pull gently · watch fuel, hull and the stall buzzer",
-    W / 2, 140, 16.5, PALETTE.gold, "center", 700);
-  CONTROL_LINES.forEach(([keys, what], i) => {
-    const y = 182 + i * 40;
-    label(ctx, keys, x + 44, y, 18, PALETTE.teal, "left", 900);
-    label(ctx, what, x + w - 44, y, 17, PALETTE.cream, "right", 700);
+export function drawDebrief(ctx, W, H, state) {
+  const result = resultOf(state);
+  const breakdown = result.breakdown || {};
+  const postmarkIds = Array.isArray(result.postmarks)
+    ? result.postmarks
+    : (state && state.postmarks) || [];
+  const ringsTotal = state && state.rings ? state.rings.length : 0;
+
+  paperBackground(ctx, W, H);
+
+  text(ctx, `DEBRIEF — ${result.title || 'Sortie'}`, 40, 64, 36, INK, 'left', 700);
+  text(ctx, 'Tideline Post · flight log & postmark album', 42, 94, 17, RED);
+  text(ctx, fmtInt(result.score || 0), W - 190, 66, 40, INK, 'right', 700);
+  text(ctx, 'TOTAL SCORE', W - 190, 92, 14, FAINT, 'right', 600);
+  medalDisc(ctx, W - 104, 66, 46, result.medal || 'C');
+  ctx.strokeStyle = 'rgba(51,36,28,0.6)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(40, 112);
+  ctx.lineTo(W - 40, 112);
+  ctx.stroke();
+
+  // Flight log (left) and score breakdown (right).
+  const topY = 128, topH = 252;
+  panel(ctx, 40, topY, 560, topH);
+  text(ctx, 'FLIGHT LOG', 62, topY + 34, 17, INK, 'left', 700);
+  const logRows = [
+    ['Time', `${fmtTime(result.time)}  ·  par ${fmtTime(result.par)}`],
+    ['Rings', ringsTotal ? `${result.ringsHit || 0} / ${ringsTotal}` : `${result.ringsHit || 0}`],
+    ['Bullseyes', `${result.bullseyes || 0}`],
+    ['Best combo', `x${Number(result.bestCombo || 0).toFixed(1)}`],
+    ['Flare grade', result.flareGrade || '—'],
+    ['Postmarks', `${postmarkIds.length} / 20`],
+  ];
+  logRows.forEach(([label, value], i) => {
+    const ry = topY + 70 + i * 30;
+    text(ctx, label, 62, ry, 16, FAINT);
+    text(ctx, value, 578, ry, 17, INK, 'right', 700);
+    if (i < logRows.length - 1) {
+      ctx.strokeStyle = 'rgba(51,36,28,0.14)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(62, ry + 10);
+      ctx.lineTo(578, ry + 10);
+      ctx.stroke();
+    }
   });
-  label(ctx, "H or ESC to close", W / 2, H - 92, 16, PALETTE.muted, "center", 800);
+
+  const bx = 624, bw = W - bx - 40;
+  panel(ctx, bx, topY, bw, topH);
+  text(ctx, 'SCORE BREAKDOWN', bx + 22, topY + 34, 17, INK, 'left', 700);
+  const scoreRows = [
+    ['Rings', breakdown.rings || 0],
+    ['Postmarks', breakdown.postmarks || 0],
+    ['Objective', breakdown.objective || 0],
+    ['Landing', breakdown.landing || 0],
+    ['Time bonus', breakdown.timeBonus || 0],
+  ];
+  scoreRows.forEach(([label, value], i) => {
+    const ry = topY + 70 + i * 30;
+    text(ctx, label, bx + 22, ry, 16, FAINT);
+    text(ctx, fmtInt(value), bx + bw - 22, ry, 17, INK, 'right', 600);
+  });
+  const totalY = topY + 70 + scoreRows.length * 30 + 6;
+  ctx.strokeStyle = 'rgba(182,64,47,0.7)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(bx + 22, totalY - 24);
+  ctx.lineTo(bx + bw - 22, totalY - 24);
+  ctx.stroke();
+  text(ctx, 'TOTAL', bx + 22, totalY + 4, 18, INK, 'left', 700);
+  text(ctx, fmtInt(result.score || 0), bx + bw - 22, totalY + 4, 22, RED, 'right', 700);
+
+  // Recorder graph and postmark album.
+  const botY = topY + topH + 18, botH = 272;
+  drawRecorder(ctx, 40, botY, 640, botH, result.recorder);
+  drawAlbum(ctx, 700, botY, W - 700 - 40, botH, postmarkIds);
+
+  text(ctx, 'Enter — mission board · R — fly again', W / 2, H - 34, 16, INK, 'center', 600);
 }
 
-export function drawPauseOverlay(ctx, W, H) {
-  ctx.fillStyle = "rgba(5,20,30,0.62)"; ctx.fillRect(0, 0, W, H);
-  panel(ctx, W / 2 - 250, H / 2 - 110, 500, 220, "rgba(8,28,40,0.95)");
-  label(ctx, "PAUSED", W / 2, H / 2 - 52, 44, "#ffffff", "center", 900);
-  label(ctx, "P resume · H help · ESC mission board", W / 2, H / 2 + 8, 18, PALETTE.cream, "center", 800);
-  label(ctx, "The mail can wait. The tide cannot.", W / 2, H / 2 + 48, 16, PALETTE.gold, "center", 700);
-}
+export function drawHelp(ctx, W, H) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(28,16,20,0.55)';
+  ctx.fillRect(0, 0, W, H);
 
-export function drawCrashOverlay(ctx, W, H, plane) {
-  ctx.fillStyle = "rgba(60,10,6,0.45)"; ctx.fillRect(0, 0, W, H);
-  panel(ctx, W / 2 - 300, H * 0.30, 600, 190, "rgba(40,12,10,0.94)");
-  label(ctx, "AIRCRAFT DOWN", W / 2, H * 0.30 + 48, 40, "#ffffff", "center", 900);
-  label(ctx, plane.lastTouchdown?.label ?? "The sea claims another mail plane",
-    W / 2, H * 0.30 + 94, 19, PALETTE.cream, "center", 800);
-  label(ctx, "R respawn at the sortie start · ESC mission board",
-    W / 2, H * 0.30 + 138, 18, PALETTE.gold, "center", 900);
+  const x = W / 2 - 410, y = H / 2 - 268, w = 820, h = 536;
+  panel(ctx, x, y, w, h, 'rgba(255,243,214,0.97)');
+  ctx.save();
+  ctx.setLineDash([6, 5]);
+  rr(ctx, x + 9, y + 9, w - 18, h - 18, 9);
+  ctx.strokeStyle = 'rgba(182,64,47,0.7)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.restore();
+
+  text(ctx, 'PILOT’S HANDBOOK', W / 2, y + 52, 30, INK, 'center', 700);
+  text(ctx, 'Tideline Post · Golden-Hour Island Mail', W / 2, y + 80, 16, RED, 'center');
+
+  const colX = [x + 44, x + w / 2 + 24];
+  const colW = w / 2 - 68;
+  text(ctx, 'CONTROLS', colX[0], y + 122, 17, INK, 'left', 700);
+  const controls = [
+    ['W / ↑', 'climb'],
+    ['S / ↓', 'descend'],
+    ['A D / ← →', 'bank & turn'],
+    ['Shift / Ctrl', 'throttle up / down'],
+    ['+ / −, wheel', 'throttle trim'],
+    ['Drag mouse', 'steer toward pointer'],
+    ['Space', 'drop mail / cargo / water'],
+    ['G', 'landing gear'],
+    ['C', 'chase / cockpit camera'],
+    ['P / Esc', 'pause'],
+    ['M', 'mute'],
+    ['R', 'restart sortie'],
+  ];
+  controls.forEach(([key, what], i) => {
+    const ry = y + 152 + i * 29;
+    text(ctx, key, colX[0], ry, 15, RED, 'left', 700);
+    text(ctx, what, colX[0] + 138, ry, 15, INK);
+  });
+
+  text(ctx, 'HOW THE MAIL WORKS', colX[1], y + 122, 17, INK, 'left', 700);
+  const notes = [
+    ['Rings', 'Thread each golden ring in order. Dead centre is a bullseye; combos multiply score.'],
+    ['Postmarks', 'Land at an island airfield or the carrier to stamp its postmark. 20 to collect.'],
+    ['Thermals', 'Shimmering columns of rising air. Circle inside to climb free and save fuel.'],
+    ['The flare', 'On final, when prompted, ease the nose up and settle — a greaser pays best.'],
+    ['Stall', 'Too slow and the wing drops. Nose down, add throttle, recover early.'],
+  ];
+  let ny = y + 152;
+  for (const [head, body] of notes) {
+    text(ctx, head, colX[1], ny, 15, RED, 'left', 700);
+    font(ctx, 14, 400);
+    const lines = wrapLines(ctx, body, colW, 2);
+    lines.forEach((line, li) => text(ctx, line, colX[1], ny + 20 + li * 19, 14, INK));
+    ny += 72;
+  }
+
+  text(ctx, 'H or Esc — back to the sky', W / 2, y + h - 30, 15, FAINT, 'center', 600);
+  ctx.restore();
 }
